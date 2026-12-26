@@ -1,0 +1,340 @@
+using System.Net;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using System.Text;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Logging;
+using ArcaneSync;
+
+const string Dll = "BepInEx/plugins/ModA/ModA.dll";
+const string Json = "BepInEx/plugins/ModA/settings.json";
+
+var failures = 0;
+
+Test("path rules", () =>
+{
+    foreach (var good in new[] { Dll, "bepinex/PLUGINS/x.dll", "BepInEx/patchers/p.dll", "BepInEx/plugins/sptushonka2/x.dll", "BepInEx/plugins/a b/.x/console.txt" })
+        Check(SyncRules.IsSyncable(good), good);
+    foreach (var bad in new[]
+             {
+                 "", "x.dll", "BepInEx/config/a.cfg", "BepInEx/core/a.dll", "BepInEx/plugins", "BepInEx/plugins/", "BepInEx/plugins/../core/a.dll",
+                 "BepInEx/plugins/./a", "BepInEx/plugins//a", "BepInEx/plugins/..\\..\\a", "BepInEx/plugins/a.dll:s", "BepInEx/plugins/.. /a", "BepInEx/plugins/a.",
+                 "BepInEx/plugins/NUL", "BepInEx/plugins/con.txt", "BepInEx/plugins/a\n", "/BepInEx/plugins/a", "C:/BepInEx/plugins/a",
+                 "BepInEx/plugins/SPTushonka/x.dll", "BepInEx/patchers/sptushonka-prepatch.dll", "BepInEx/plugins/Fika/Fika.Headless.dll",
+                 "BepInEx/plugins/a.log", "BepInEx/plugins/a.dll.arcanesync-old",
+             })
+        Check(!SyncRules.IsSyncable(bad), bad);
+});
+
+Test("exclude patterns", () =>
+{
+    Check(SyncRules.ExcludePattern("BepInEx/plugins/ModA").IsMatch(Dll), "folder");
+    Check(SyncRules.ExcludePattern(@"bepinex\plugins\moda\").IsMatch(Dll), "backslashes and case");
+    Check(!SyncRules.ExcludePattern("BepInEx/plugins/Mod").IsMatch(Dll), "name prefix");
+    Check(SyncRules.ExcludePattern("BepInEx/plugins/**/*.json").IsMatch(Json), "** with *");
+    Check(SyncRules.ExcludePattern("BepInEx/plugins/**/*.json").IsMatch("BepInEx/plugins/a.json"), "** matching no folder");
+    Check(!SyncRules.ExcludePattern("BepInEx/plugins/*.json").IsMatch(Json), "* crossing folders");
+});
+
+Test("install, no-op, update, remove", () =>
+{
+    using var t = new Setup();
+    t.Write("BepInEx/plugins/Mine/Mine.dll", "personal");
+    t.Served[Dll] = "v1";
+    t.Served["BepInEx/plugins/with space+&#/è.txt"] = "odd";
+    Equal(SyncResult.Updated, t.Sync());
+    Equal("v1", t.Read(Dll));
+    Equal("odd", t.Read("BepInEx/plugins/with space+&#/è.txt"));
+    Equal(1, t.Prompts);
+    Equal(SyncResult.UpToDate, t.Sync());
+    Equal(1, t.Prompts);
+    t.Served[Dll] = "v2";
+    Equal(SyncResult.Updated, t.Sync());
+    Equal("v2", t.Read(Dll));
+    t.Served.Remove(Dll);
+    Equal(SyncResult.Updated, t.Sync());
+    Check(!Directory.Exists(t.Full("BepInEx/plugins/ModA")), "removed mod's folder still there");
+    Equal("personal", t.Read("BepInEx/plugins/Mine/Mine.dll"));
+    t.NoLeftovers();
+});
+
+Test("files the player already had are not removed", () =>
+{
+    using var t = new Setup();
+    t.Write(Dll, "v1");
+    t.Served[Dll] = "v1";
+    t.Served["BepInEx/plugins/other.dll"] = "x";
+    t.Sync();
+    t.Served.Remove(Dll);
+    Equal(SyncResult.UpToDate, t.Sync());
+    Equal("v1", t.Read(Dll));
+});
+
+Test("local edits kept until the server changes, DLLs repaired", () =>
+{
+    using var t = new Setup();
+    t.Served[Dll] = "v1";
+    t.Served[Json] = "default";
+    t.Sync();
+    t.Write(Json, "edited");
+    Equal(SyncResult.UpToDate, t.Sync());
+    Equal(SyncResult.UpToDate, t.Sync());
+    Equal("edited", t.Read(Json));
+    t.Write(Dll, "broken");
+    Equal(SyncResult.Updated, t.Sync());
+    Equal("v1", t.Read(Dll));
+    Equal("edited", t.Read(Json));
+    t.Served[Json] = "new default";
+    t.Sync();
+    Equal("new default", t.Read(Json));
+    t.Write(Json, "edited again");
+    t.Served.Remove(Json);
+    t.Sync();
+    Equal("edited again", t.Read(Json));
+});
+
+Test("skip changes nothing and asks again", () =>
+{
+    using var t = new Setup { AcceptUpdate = false };
+    t.Served[Dll] = "v1";
+    Equal(SyncResult.Skipped, t.Sync());
+    Check(!File.Exists(t.Full(Dll)), "installed anyway");
+    t.Sync();
+    Equal(2, t.Prompts);
+});
+
+Test("wrong content changes nothing", () =>
+{
+    using var t = new Setup();
+    t.Write(Dll, "old");
+    t.Served[Dll] = "v1";
+    t.Served["BepInEx/plugins/z.dll"] = "good";
+    foreach (var body in new[] { "vX", "longer than listed", "" })
+    {
+        t.Tampered["BepInEx/plugins/z.dll"] = body;
+        Throws<InvalidDataException>(() => t.Sync());
+        Equal("old", t.Read(Dll));
+        t.NoLeftovers();
+    }
+});
+
+Test("cancel during download changes nothing", () =>
+{
+    using var t = new Setup { CancelDownload = true };
+    t.Write(Dll, "old");
+    t.Served[Dll] = "v1";
+    Throws<OperationCanceledException>(() => t.Sync());
+    Equal("old", t.Read(Dll));
+    t.NoLeftovers();
+});
+
+Test("failed install is rolled back", () =>
+{
+    using var t = new Setup();
+    t.Write(Dll, "old");
+    t.Served[Dll] = "v1";
+    t.Served["BepInEx/plugins/new.dll"] = "new";
+    t.Served["BepInEx/plugins/zz.dll"] = "v1";
+    t.Write("BepInEx/plugins/zz.dll", "old");
+    // Opened without FileShare.Delete, so it cannot be renamed.
+    using (new FileStream(t.Full("BepInEx/plugins/zz.dll"), FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Write))
+        Throws<IOException>(() => t.Sync());
+    Equal("old", t.Read(Dll));
+    Equal("old", t.Read("BepInEx/plugins/zz.dll"));
+    Check(!File.Exists(t.Full("BepInEx/plugins/new.dll")), "new file left behind");
+    t.NoLeftovers();
+    Equal(SyncResult.Updated, t.Sync());
+});
+
+Test("hostile paths from the server and in the state are ignored", () =>
+{
+    using var t = new Setup();
+    t.Write("BepInEx/config/keep.cfg", "keep");
+    t.Write("BepInEx/ArcaneSync/state.json", """{"Files":{"BepInEx/config/keep.cfg":{"Hash":"H","Owned":true}}}""".Replace("\"H\"", $"\"{Setup.Hash("keep")}\""));
+    foreach (var path in new[] { "BepInEx/plugins/../../evil.dll", "../evil.dll", "BepInEx/core/evil.dll", @"BepInEx/plugins/..\..\evil.dll", "BepInEx/plugins/sptushonka/evil.dll" })
+        t.Served[path] = "evil";
+    Equal(SyncResult.UpToDate, t.Sync());
+    Equal(0, Directory.GetFiles(t.Base, "evil.dll", SearchOption.AllDirectories).Length);
+    Equal("keep", t.Read("BepInEx/config/keep.cfg"));
+});
+
+Test("links out of the game folder are not followed", () =>
+{
+    using var t = new Setup();
+    var outside = Directory.CreateDirectory(Path.Combine(t.Base, "outside")).FullName;
+    Directory.CreateDirectory(t.Full("BepInEx/plugins"));
+    var link = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd", ["/c", "mklink", "/J", Path.GetFullPath(t.Full("BepInEx/plugins/link")), outside]) { RedirectStandardOutput = true })!;
+    link.WaitForExit();
+    Equal(0, link.ExitCode);
+    t.Served["BepInEx/plugins/link/evil.dll"] = "evil";
+    Equal(SyncResult.UpToDate, t.Sync());
+    Equal(0, Directory.GetFiles(outside).Length);
+    Directory.Delete(t.Full("BepInEx/plugins/link"));
+});
+
+Test("empty list from the server removes nothing", () =>
+{
+    using var t = new Setup();
+    t.Served[Dll] = "v1";
+    t.Sync();
+    t.Served.Clear();
+    Throws<InvalidDataException>(() => t.Sync());
+    Equal("v1", t.Read(Dll));
+});
+
+Test("changed certificate needs approval, then is remembered", () =>
+{
+    using var t = new Setup();
+    t.Served[Dll] = "v1";
+    t.Sync();
+    t.RestartWithNewCertificate();
+    t.Served[Dll] = "v2";
+    t.AcceptCertificate = false;
+    Equal(SyncResult.Skipped, t.Sync());
+    Equal("v1", t.Read(Dll));
+    t.AcceptCertificate = true;
+    Equal(SyncResult.Updated, t.Sync());
+    t.AcceptCertificate = false;
+    Equal(SyncResult.UpToDate, t.Sync());
+});
+
+Test("server offline changes nothing", () =>
+{
+    using var t = new Setup();
+    t.Served[Dll] = "v1";
+    t.Sync();
+    t.Stop();
+    Throws<HttpRequestException>(() => t.Sync());
+    Equal("v1", t.Read(Dll));
+});
+
+Test("loaded patcher DLL is replaced and asks for a restart", () =>
+{
+    using var t = new Setup();
+    const string patcher = "BepInEx/patchers/p.dll";
+    Directory.CreateDirectory(t.Full("BepInEx/patchers"));
+    File.Copy(typeof(SyncRules).Assembly.Location, t.Full(patcher));
+    var context = new System.Runtime.Loader.AssemblyLoadContext("patcher");
+    context.LoadFromAssemblyPath(t.Full(patcher));
+    Throws<Exception>(() => File.Delete(t.Full(patcher)));
+    t.Served[patcher] = "v2";
+    Equal(SyncResult.RestartRequired, t.Sync());
+    Equal("v2", t.Read(patcher));
+    Equal(SyncResult.UpToDate, t.Sync());
+});
+
+Console.WriteLine(failures == 0 ? "All tests passed." : $"{failures} test(s) FAILED.");
+return failures == 0 ? 0 : 1;
+
+void Test(string name, Action body)
+{
+    try
+    {
+        body();
+        Console.WriteLine($"ok    {name}");
+    }
+    catch (Exception ex)
+    {
+        failures++;
+        Console.WriteLine($"FAIL  {name}: {ex}");
+    }
+}
+
+static void Check(bool condition, string message)
+{
+    if (!condition) throw new Exception("Check failed: " + message);
+}
+
+static void Equal<T>(T expected, T actual) => Check(Equals(expected, actual), $"expected {expected}, got {actual}");
+
+static void Throws<T>(Action action) where T : Exception
+{
+    try { action(); }
+    catch (T) { return; }
+    throw new Exception($"Expected {typeof(T).Name}");
+}
+
+/// <summary>A game folder plus an HTTPS server with a self-signed certificate, like SPT's.</summary>
+sealed class Setup : ISyncUi, IDisposable
+{
+    public readonly string Base = Directory.CreateTempSubdirectory("arcanesync-test-").FullName;
+    public readonly Dictionary<string, string> Served = new();
+    public readonly Dictionary<string, string> Tampered = new();
+    public bool AcceptUpdate = true, AcceptCertificate, CancelDownload;
+    public int Prompts;
+    private WebApplication _app = null!;
+    private int _port;
+
+    public Setup() => Start();
+
+    public string Full(string path) => Path.Combine(Base, "game", path);
+    public string Read(string path) => File.ReadAllText(Full(path));
+    public static string Hash(string content) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(content)));
+
+    public void Write(string path, string content)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(Full(path))!);
+        File.WriteAllText(Full(path), content);
+    }
+
+    public SyncResult Sync()
+    {
+        using var syncer = new Syncer(Path.Combine(Base, "game"), new Uri($"https://127.0.0.1:{_port}"), this, _ => { });
+        return syncer.Run();
+    }
+
+    public void NoLeftovers()
+    {
+        var left = Directory.GetFiles(Path.Combine(Base, "game"), "*" + SyncRules.OldSuffix, SearchOption.AllDirectories);
+        if (left.Length > 0 || Directory.Exists(Full("BepInEx/ArcaneSync/staging"))) throw new Exception("Leftover files");
+    }
+
+    public void Stop() => _app.StopAsync().GetAwaiter().GetResult();
+
+    public void RestartWithNewCertificate()
+    {
+        Stop();
+        Start();
+    }
+
+    private void Start()
+    {
+        using var key = RSA.Create(2048);
+        var request = new CertificateRequest("CN=test", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        using var created = request.CreateSelfSigned(DateTimeOffset.Now.AddDays(-1), DateTimeOffset.Now.AddDays(1));
+        var certificate = X509CertificateLoader.LoadPkcs12(created.Export(X509ContentType.Pfx), null);
+
+        var builder = WebApplication.CreateBuilder();
+        builder.Logging.ClearProviders();
+        builder.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback, _port, listen => listen.UseHttps(certificate)));
+        _app = builder.Build();
+        _app.MapGet("/arcanesync/manifest", () => new Manifest(Served.ToDictionary(file => file.Key, file => new FileEntry(Hash(file.Value), Encoding.UTF8.GetByteCount(file.Value)))));
+        _app.MapGet("/arcanesync/file", (string path) => Results.Bytes(Encoding.UTF8.GetBytes(Tampered.GetValueOrDefault(path) ?? Served[path])));
+        _app.StartAsync().GetAwaiter().GetResult();
+        _port = new Uri(_app.Urls.First()).Port;
+    }
+
+    bool ISyncUi.ConfirmCertificateChange(string server) => AcceptCertificate;
+
+    bool ISyncUi.ConfirmUpdate(SyncPlan plan)
+    {
+        Prompts++;
+        return AcceptUpdate;
+    }
+
+    void ISyncUi.ReportProgress(string file, long done, long total)
+    {
+        if (CancelDownload && done > 0) throw new OperationCanceledException();
+    }
+
+    void ISyncUi.CloseProgress() { }
+
+    public void Dispose()
+    {
+        Stop();
+        try { Directory.Delete(Base, recursive: true); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { } // The loaded DLL stays locked.
+    }
+}

@@ -1,0 +1,8 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><AllowUnsafeBlocks>true</AllowUnsafeBlocks></PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\Shared\*.cs" />
+    <Reference Include="$(SptDir)\BepInEx\core\BepInEx.Core.dll" Private="false" />
+    <Reference Include="$(SptDir)\BepInEx\core\BepInEx.Preloader.Core.dll" Private="false" />
+  </ItemGroup>
+</Project>

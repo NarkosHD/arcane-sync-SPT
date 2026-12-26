@@ -1,0 +1,5 @@
+{
+  // Files or folders that clients must not receive, relative to the game folder.
+  // Example: "BepInEx/plugins/MyMod" or "BepInEx/plugins/**/*.cfg"
+  "exclude": []
+}
