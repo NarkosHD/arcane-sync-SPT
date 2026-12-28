@@ -25,7 +25,8 @@ public sealed partial class WindowsUi : ISyncUi
         var text = new StringBuilder(T("Il server ha mod diverse dalle tue.\n", "The server has different mods from yours.\n"));
         Append(text, T("Nuovi file", "New files"), plan.Added);
         Append(text, T("Da aggiornare", "To update"), plan.Updated);
-        Append(text, T("Da rimuovere", "To remove"), plan.Removed);
+        Append(text, T("Da rimuovere, perché il server non le ha", "To remove, because the server does not have them"), plan.Removed);
+        if (plan.Removed.Count > 0) text.Append(T($"Una copia resta in {Syncer.RemovedFolder}\n", $"A copy stays in {Syncer.RemovedFolder}\n"));
         text.Append(T(
             $"\nDownload: {plan.DownloadSize / 1048576.0:0.0} MB\n\nSì = aggiorna\nNo = salta e avvia il gioco",
             $"\nDownload: {plan.DownloadSize / 1048576.0:0.0} MB\n\nYes = update\nNo = skip and start the game"));

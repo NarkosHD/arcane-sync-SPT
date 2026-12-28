@@ -23,8 +23,7 @@ public interface ISyncUi
 }
 
 /// <param name="Owned">Installed by Arcane Sync.</param>
-/// <param name="SeenOn">Servers that had this file: when one of them drops it, the player's copy goes too.</param>
-public sealed record FileState(string Hash, bool Owned, string[]? SeenOn = null);
+public sealed record FileState(string Hash, bool Owned);
 
 public sealed class SyncState
 {
@@ -35,6 +34,10 @@ public sealed class SyncState
 public sealed class Syncer : IDisposable
 {
     private const string PatchersPrefix = "BepInEx/patchers/";
+    private const string OwnDll = PatchersPrefix + "ArcaneSync.Patcher.dll";
+
+    /// <summary>Where removed mods go, below the game folder.</summary>
+    public const string RemovedFolder = "BepInEx/ArcaneSync/removed";
 
     private readonly string _root;
     private readonly Uri _server;
@@ -46,6 +49,7 @@ public sealed class Syncer : IDisposable
     private readonly HttpClient _http;
     private string? _trustedCertificate;
     private string? _seenCertificate;
+    private string? _serverId;
 
     public Syncer(string gameRoot, Uri server, ISyncUi ui, Action<string> log)
     {
@@ -163,6 +167,7 @@ public sealed class Syncer : IDisposable
         var json = Wait(_http.GetByteArrayAsync("/arcanesync/manifest", timeout.Token));
         var manifest = JsonSerializer.Deserialize<Manifest>(json, JsonSerializerOptions.Web);
         if (manifest?.Files is not { } files) throw new InvalidDataException("The server sent an invalid file list.");
+        _serverId = manifest.ServerId;
 
         var result = new Dictionary<string, FileEntry>(StringComparer.OrdinalIgnoreCase);
         foreach (var (path, entry) in files)
@@ -178,12 +183,6 @@ public sealed class Syncer : IDisposable
     private SyncPlan BuildPlan(
         Dictionary<string, FileEntry> remote, Dictionary<string, FileState> known, Dictionary<string, FileState> newKnown)
     {
-        // Where the server runs from this same folder, a mod it excludes is missing from the list but must stay.
-        var isServer = File.Exists(FullPath("SPT_Runtime/user/mods/ArcaneSync/ArcaneSync.Server.dll"));
-        bool IsDropped(FileState file) => file.Owned || (!isServer && file.SeenOn?.Contains(_server.Authority) == true);
-        if (remote.Count == 0 && known.Values.Any(IsDropped))
-            throw new InvalidDataException("The server lists no mods at all: nothing was removed.");
-
         var plan = new SyncPlan([], [], [], 0);
         foreach (var (path, entry) in remote)
         {
@@ -196,7 +195,7 @@ public sealed class Syncer : IDisposable
             else if (SameHash(localHash, entry.Hash) || (SameHash(before?.Hash, entry.Hash) && !IsDll(path)))
             {
                 // Identical, or edited here while the server's copy did not change: keep the local file.
-                newKnown[path] = new FileState(entry.Hash, before?.Owned ?? false, [.. (before?.SeenOn ?? []).Union([_server.Authority])]);
+                newKnown[path] = new FileState(entry.Hash, before?.Owned ?? false);
             }
             else
             {
@@ -206,16 +205,40 @@ public sealed class Syncer : IDisposable
 
         foreach (var (path, file) in known)
         {
-            if (remote.ContainsKey(path) || SyncRules.CrossesLink(_root, path)) continue;
-            if (!IsDropped(file))
-            {
-                newKnown[path] = file; // Another server may still drop it.
-                continue;
-            }
+            if (remote.ContainsKey(path) || !file.Owned || SyncRules.CrossesLink(_root, path)) continue;
             var localHash = Hash(FullPath(path));
             if (localHash is not null && (SameHash(localHash, file.Hash) || IsDll(path))) plan.Removed.Add(path);
         }
+        plan.Removed.AddRange(FindExtraMods(remote).Except(plan.Removed, StringComparer.OrdinalIgnoreCase));
+        plan.Removed.RemoveAll(path => path.Equals(OwnDll, StringComparison.OrdinalIgnoreCase)); // Or the player could never sync again.
+        if (remote.Count == 0 && plan.Removed.Count > 0)
+            throw new InvalidDataException("The server lists no mods at all: nothing was removed.");
         return plan with { DownloadSize = plan.Downloads.Sum(path => remote[path].Size) };
+    }
+
+    /// <summary>
+    /// Mods the server does not have, whoever installed them. Other files next to the server's mods stay:
+    /// they are settings and caches that the mods wrote here.
+    /// </summary>
+    private IEnumerable<string> FindExtraMods(Dictionary<string, FileEntry> remote)
+    {
+        // Where the server runs from this same folder, a mod it excludes is missing from the list but must stay.
+        if (IsServerFolder()) return [];
+
+        // Third segment: the mod's folder, or the file itself when it has none.
+        static string Mod(string path) => string.Join('/', path.Split('/').Take(3));
+        var extra = SyncRules.EnumerateFiles(_root).Where(path => SyncRules.IsSyncable(path) && !remote.ContainsKey(path)).ToList();
+        var extraMods = extra.Where(IsDll).Select(Mod).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        extraMods.ExceptWith(remote.Keys.Select(Mod));
+        return extra.Where(path => IsDll(path) || extraMods.Contains(Mod(path)));
+    }
+
+    private bool IsServerFolder()
+    {
+        // Servers before 1.1.1 send no ID.
+        if (_serverId is null) return File.Exists(FullPath("SPT_Runtime/user/mods/ArcaneSync/ArcaneSync.Server.dll"));
+        var file = FullPath(SyncRules.ServerIdFile);
+        return File.Exists(file) && File.ReadAllText(file) == _serverId;
     }
 
     private static bool IsDll(string path) => path.EndsWith(".dll", StringComparison.OrdinalIgnoreCase);
@@ -277,7 +300,13 @@ public sealed class Syncer : IDisposable
                 File.Move(StagedPath(index), target);
                 undo.Push(() => File.Delete(target));
             }
-            foreach (var path in plan.Removed) MoveAside(FullPath(path), undo);
+            foreach (var path in plan.Removed)
+            {
+                var (target, backup) = (FullPath(path), FullPath($"{RemovedFolder}/{path}"));
+                Directory.CreateDirectory(Path.GetDirectoryName(backup)!);
+                File.Move(target, backup, overwrite: true);
+                undo.Push(() => File.Move(backup, target));
+            }
             SaveState(newState);
         }
         catch

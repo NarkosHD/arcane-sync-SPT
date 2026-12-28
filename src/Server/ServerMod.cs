@@ -27,7 +27,7 @@ public record ModMetadata : IModMetadata, IModBlazorMetadata
     public string Name { get; init; } = "ArcaneSync";
     public string Author { get; init; } = "NarkosHD";
     public List<string>? Contributors { get; init; }
-    public Version Version { get; init; } = new("1.1.0");
+    public Version Version { get; init; } = new("1.1.1");
     public Range SptVersion { get; init; } = new("~5.0.0");
     public bool HasPrepatcher { get; init; }
     public List<string>? Incompatibilities { get; init; }
@@ -238,7 +238,22 @@ public class SyncHttpListener(ISptLogger<SyncHttpListener> logger, Updates updat
             await using var stream = OpenShared(path);
             files[path] = new FileEntry(Convert.ToHexString(await SHA256.HashDataAsync(stream, cancellationToken)), stream.Length);
         }
-        return new Manifest(files);
+        return new Manifest(files, ReadServerId());
+    }
+
+    // Read every time: if the file is lost, a client in this folder must not mistake itself for a player.
+    private static string ReadServerId()
+    {
+        lock (ConfigOptions)
+        {
+            var file = Path.Combine(Folders.GameRoot, SyncRules.ServerIdFile);
+            if (!File.Exists(file))
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+                File.WriteAllText(file, Guid.NewGuid().ToString("N"));
+            }
+            return File.ReadAllText(file);
+        }
     }
 
     private static async Task SendFileAsync(HttpContext context, Regex[] excludes, CancellationToken cancellationToken)

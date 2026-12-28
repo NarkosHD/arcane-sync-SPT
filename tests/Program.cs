@@ -56,59 +56,69 @@ Test("install, no-op, update, remove", () =>
     t.Served.Remove(Dll);
     Equal(SyncResult.Updated, t.Sync());
     Check(!Directory.Exists(t.Full("BepInEx/plugins/ModA")), "removed mod's folder still there");
-    Equal("personal", t.Read("BepInEx/plugins/Mine/Mine.dll"));
+    Equal("personal", t.Read("BepInEx/ArcaneSync/removed/BepInEx/plugins/Mine/Mine.dll"));
     t.NoLeftovers();
 });
 
-Test("mods the server drops are removed, also if the player had installed them", () =>
+Test("the player ends up with exactly the server's mods", () =>
 {
-    using var t = new Setup();
-    const string personal = "BepInEx/plugins/Mine/Mine.dll";
-    t.Write(Dll, "v1");
-    t.Write(personal, "never on the server");
+    using var t = new Setup { AcceptUpdate = false };
+    const string removed = "BepInEx/ArcaneSync/removed/";
     t.Served[Dll] = "v1";
-    t.Served["BepInEx/plugins/other.dll"] = "x";
-    t.Sync();
-    t.Served.Remove(Dll);
-    t.AcceptUpdate = false;
+    var gone = new[] { "BepInEx/plugins/Mine/Mine.dll", "BepInEx/plugins/Mine/data/mine.json", "BepInEx/plugins/loose.dll", "BepInEx/patchers/mine.dll", "BepInEx/plugins/ModA/extra.dll" };
+    var kept = new[]
+    {
+        Dll, "BepInEx/plugins/ModA/player.cfg", "BepInEx/plugins/Cache/cache.bin", "BepInEx/plugins/notes.txt", "BepInEx/config/mine.cfg",
+        "BepInEx/patchers/ArcaneSync.Patcher.dll", "BepInEx/plugins/sptushonka/core.dll", "BepInEx/plugins/Fika/Fika.Headless.dll",
+    };
+    foreach (var path in gone.Concat(kept)) t.Write(path, "v1");
     Equal(SyncResult.Skipped, t.Sync());
-    Equal("v1", t.Read(Dll));
+    Check(gone.All(path => File.Exists(t.Full(path))), "removed without asking");
     t.AcceptUpdate = true;
-    Equal(SyncResult.Updated, t.Sync());
-    Check(!File.Exists(t.Full(Dll)), "dropped mod still there");
-    Equal("never on the server", t.Read(personal));
+    Equal(SyncResult.RestartRequired, t.Sync()); // Because of the patcher.
+    foreach (var path in gone)
+    {
+        Check(!File.Exists(t.Full(path)), "still there: " + path);
+        Equal("v1", t.Read(removed + path));
+    }
+    foreach (var path in kept) Check(File.Exists(t.Full(path)), "lost: " + path);
+    Equal(SyncResult.UpToDate, t.Sync());
+    t.NoLeftovers();
 });
 
-Test("another server does not remove mods it never had", () =>
+Test("failed install puts removed mods back", () =>
 {
     using var t = new Setup();
-    t.Write(Dll, "v1");
     t.Served[Dll] = "v1";
-    t.Served["BepInEx/plugins/other.dll"] = "x";
-    t.Sync();
-    var state = t.Read("BepInEx/ArcaneSync/state.json");
-    var elsewhere = System.Text.RegularExpressions.Regex.Replace(state, @"""SeenOn"":\[""[^""]+""\]", @"""SeenOn"":[""10.0.0.5:6969""]");
-    Check(elsewhere != state, "server not recorded");
-    t.Write("BepInEx/ArcaneSync/state.json", elsewhere);
-    t.Served.Remove(Dll);
-    Equal(SyncResult.UpToDate, t.Sync());
-    Equal(SyncResult.UpToDate, t.Sync());
-    Equal("v1", t.Read(Dll));
-    Check(t.Read("BepInEx/ArcaneSync/state.json").Contains("10.0.0.5:6969"), "the other server was forgotten");
+    t.Write("BepInEx/plugins/a.dll", "mine");
+    t.Write("BepInEx/plugins/z.dll", "mine");
+    using (new FileStream(t.Full("BepInEx/plugins/z.dll"), FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+        Throws<IOException>(() => t.Sync());
+    Equal("mine", t.Read("BepInEx/plugins/a.dll"));
+    Check(!File.Exists(t.Full(Dll)), "new file left behind");
+});
+
+Test("a server without mods does not empty the player's folder", () =>
+{
+    using var t = new Setup();
+    t.Write(Dll, "mine");
+    Throws<InvalidDataException>(() => t.Sync());
+    Equal("mine", t.Read(Dll));
 });
 
 Test("the server's own folder does not lose the mods it excludes", () =>
 {
-    using var t = new Setup();
-    t.Write("SPT_Runtime/user/mods/ArcaneSync/ArcaneSync.Server.dll", "server");
-    t.Write(Dll, "v1");
-    t.Served[Dll] = "v1";
-    t.Served["BepInEx/plugins/other.dll"] = "x";
-    t.Write("BepInEx/plugins/other.dll", "x");
-    t.Sync();
-    t.Served.Remove(Dll);
-    Equal(SyncResult.UpToDate, t.Sync());
-    Equal("v1", t.Read(Dll));
+    // An older server sends no ID: then the server part of Arcane Sync decides.
+    foreach (var (sent, local, stays) in new[] { ("A", "A", true), ("A", "B", false), ("A", null, false), (null, null, true) })
+    {
+        using var t = new Setup { ServerId = sent };
+        t.Write("SPT_Runtime/user/mods/ArcaneSync/ArcaneSync.Server.dll", "a player may have extracted this too");
+        if (local is not null) t.Write(SyncRules.ServerIdFile, local);
+        t.Write(Dll, "v1");
+        t.Served["BepInEx/plugins/other.dll"] = "x";
+        t.Sync();
+        Equal(stays, File.Exists(t.Full(Dll)));
+    }
 });
 
 Test("local edits kept until the server changes, DLLs repaired", () =>
@@ -331,7 +341,7 @@ sealed class Setup : ISyncUi, IDisposable
     public readonly Dictionary<string, string> Tampered = new();
     public bool AcceptUpdate = true, AcceptCertificate, CancelDownload;
     public int Prompts;
-    public string? Updates;
+    public string? Updates, ServerId;
     private WebApplication _app = null!;
     private int _port;
 
@@ -393,7 +403,7 @@ sealed class Setup : ISyncUi, IDisposable
         builder.Logging.ClearProviders();
         builder.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback, _port, listen => listen.UseHttps(certificate)));
         _app = builder.Build();
-        _app.MapGet("/arcanesync/manifest", () => new Manifest(Served.ToDictionary(file => file.Key, file => new FileEntry(Hash(file.Value), Encoding.UTF8.GetByteCount(file.Value)))));
+        _app.MapGet("/arcanesync/manifest", () => new Manifest(Served.ToDictionary(file => file.Key, file => new FileEntry(Hash(file.Value), Encoding.UTF8.GetByteCount(file.Value))), ServerId));
         _app.MapGet("/arcanesync/file", (string path) => Results.Bytes(Encoding.UTF8.GetBytes(Tampered.GetValueOrDefault(path) ?? Served[path])));
         _app.MapGet("/arcanesync/updates", () => Updates is null ? Results.NotFound() : Results.Text(Updates, "application/json"));
         _app.StartAsync().GetAwaiter().GetResult();

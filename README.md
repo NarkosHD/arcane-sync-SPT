@@ -10,7 +10,7 @@ When a player starts the game, Arcane Sync compares their client mods with the s
 
 - Syncs `BepInEx/plugins` and `BepInEx/patchers`, downloading only the files that differ.
 - Checks every download (SHA-256) before installing. If a download or an install fails, the previous files stay in place.
-- Removes mods that the server drops, also if the player had installed them by hand. Mods the server never had are not touched.
+- Makes the client mods identical to the server's: mods the server does not have are removed, also if the player installed them by hand. A copy stays in `BepInEx/ArcaneSync/removed`.
 - Keeps settings files that a player changed inside a mod's folder, until the server's copy changes.
 - Lets the server owner exclude mods from the sync.
 - Lets the server owner update SPT and the server's mods, on a page in the browser.
@@ -48,7 +48,7 @@ By default, players receive **all** the client mods in that folder. To leave som
 { "exclude": ["BepInEx/plugins/MyMod", "BepInEx/plugins/**/*.cfg"] }
 ```
 
-`*` matches inside one folder, and `**` also matches subfolders. If you exclude a mod that players already have from this server, it is removed from their game, but not from the server.
+`*` matches inside one folder, and `**` also matches subfolders. Players who have an excluded mod lose it too, because they only keep what the server sends. It stays in the server's own folder.
 
 ### Updating the server's mods
 
@@ -90,6 +90,8 @@ This needs a Windows server. It does not install new mods.
 
 Start the game from the launcher as usual. Choose **Yes** to update, or **No** to skip until the next start.
 
+> **Yes** also removes the client mods that the server does not have, including the ones you added yourself. They are moved to `BepInEx/ArcaneSync/removed`. Settings that the server's mods saved on your PC stay.
+
 ![Download progress](docs/images/progress.png)
 
 If something in `BepInEx/patchers` changed, the game closes and must be started again from the launcher.
@@ -114,7 +116,7 @@ To look for updates, the server connects to `api.github.com` for SPT and to `sp-
 
 - Messages are in `BepInEx/LogOutput.log`. Look for `ArcaneSync`.
 - If players cannot connect, check the server address in `SPT_Runtime/SPT_Data/configs/http.json` and the firewall port (6969 by default).
-- To reset the sync, delete `BepInEx/ArcaneSync`. Arcane Sync then forgets which mods it installed and no longer removes them automatically.
+- To reset the sync, delete `BepInEx/ArcaneSync`. This also deletes the copies of removed mods in `BepInEx/ArcaneSync/removed`.
 
 ## Building
 

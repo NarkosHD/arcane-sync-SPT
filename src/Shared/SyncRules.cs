@@ -4,12 +4,14 @@ namespace ArcaneSync;
 
 public sealed record FileEntry(string Hash, long Size);
 
-public sealed record Manifest(Dictionary<string, FileEntry> Files);
+/// <param name="ServerId">Content of <see cref="SyncRules.ServerIdFile"/>, so a client can tell that it is the server's own folder.</param>
+public sealed record Manifest(Dictionary<string, FileEntry> Files, string? ServerId = null);
 
 /// <summary>Which files may be synced. The client applies it to everything the server sends.</summary>
 public static partial class SyncRules
 {
     public const string OldSuffix = ".arcanesync-old";
+    public const string ServerIdFile = "SPT_Runtime/user/ArcaneSync/server-id";
     public static readonly string[] Roots = ["BepInEx/plugins", "BepInEx/patchers"];
 
     // Part of SPT itself, or only meant for a Fika headless install.
