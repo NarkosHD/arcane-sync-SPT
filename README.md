@@ -13,11 +13,12 @@ When a player starts the game, Arcane Sync compares their client mods with the s
 - Removes only mods that Arcane Sync installed. Players keep their own mods.
 - Keeps settings files that a player changed inside a mod's folder, until the server's copy changes.
 - Lets the server owner exclude mods from the sync.
+- Lets the server owner update SPT and the server's mods, on a page in the browser.
 - Starts the game normally if the server cannot be reached.
 - Updates without windows when it detects a Fika headless client.
 - Interface in English and Italian.
 
-It does not sync server mods or `BepInEx/config`, and it never replaces SPT's own files.
+The sync does not include server mods or `BepInEx/config`, and it never replaces SPT's own files on the players' PCs.
 
 ## Requirements
 
@@ -49,6 +50,42 @@ By default, players receive **all** the client mods in that folder. To leave som
 
 `*` matches inside one folder, and `**` also matches subfolders. If you exclude a mod that players already received through Arcane Sync, it is removed from their game.
 
+### Updating the server's mods
+
+When the server starts, it asks the [Forge](https://sp-mod.com) whether the installed client and server mods have a newer version. If so, a window appears on the server's PC. **Yes** opens `https://<server address>:6969/arcanesync/mods` in the browser. Whoever runs the server gets the same notice when starting the game, which then closes. The page is also in SPT's web panel.
+
+![Notice on the server's PC: 5 mods can be updated](docs/images/updates-notice.png)
+
+![The updates page with SPT and five mods that can be updated](docs/images/updates-page.png)
+
+There you can read the release notes of each mod and update all of them or only the ones you select. If a server mod changed, the page asks to restart the server: **Restart now** saves the profiles and restarts it, which disconnects the players. If you wait, the sync is paused until the restart. Client mods alone need no restart.
+
+![Release notes of a mod, shown in the page](docs/images/updates-notes.png)
+
+![After an update, the page asks to restart the server](docs/images/updates-restart.png)
+
+- **Server on the same PC:** nothing to set up.
+- **Server on another PC:** sign in with an SPT administrator account, after changing its starting password. To be told at game start, create an empty file `BepInEx/ArcaneSync/admin` on your PC.
+- The browser warns about the certificate, because SPT uses a self-signed one.
+- **Files you edited are kept.** If the author changed the same file, the new one is saved next to it with `.nosync` at the end of the name.
+- The files replaced by the last update of each mod are in `SPT_Runtime/user/ArcaneSync/backup`.
+- Compatibility goes by SPT series: a mod for 5.0.0 is fine on 5.0.1, but not on 5.1.0, where it is listed as "blocked" until it is updated.
+- Updates are listed as "blocked" when they do not fit the other mods or need a mod you do not have. The Forge does not mark optional dependencies, so you may still be able to update such a mod by hand.
+- If the server closes during an update, the previous files come back at the next start, and the page asks for one more restart. If SPT no longer loads any mods, copy the files from the backup folder into the SPT folder yourself and delete `SPT_Runtime/user/ArcaneSync/pending.json`.
+- Mods listed as "not recognised" are unknown to the Forge, or declare a version other than the published one. Check them yourself.
+
+This needs a Windows server. It does not install new mods.
+
+**Updating SPT:** the same page reports new SPT patches of your series, for example from 5.0.0 to 5.0.1. **Update SPT** downloads the official package from GitHub (about 700 MB), checks its SHA-256, stops the server, replaces the files and starts it again. If you already have the newest version, **Reinstall** puts the original files back. Close the game and the launcher on the server's PC first.
+
+![Confirmation before SPT is downloaded and reinstalled](docs/images/spt-update.png)
+
+- **Kept:** profiles, mods, their settings and the values in `http.json`.
+- **Reset,** as when updating by hand: other changes in `SPT_Data` and `BepInEx.cfg`. The page first lists the SPT configs you edited.
+- **Backup:** the replaced files and the profiles are in `SPT_Runtime/user/ArcaneSync/spt/backup`, for the last update only (about 1.7 GB). If SPT no longer starts, run `restore.cmd` there.
+- A new series, such as 5.1, is only reported, because it needs a new installation.
+- Other players have to update SPT on their own PCs.
+
 ### Players
 
 Start the game from the launcher as usual. Choose **Yes** to update, or **No** to skip until the next start.
@@ -69,11 +106,13 @@ SPT servers use self-signed certificates. Arcane Sync remembers the certificate 
 
 ![Certificate warning](docs/images/certificate.png)
 
-Anyone who can reach the server can download the client mods it shares.
+Anyone who can reach the server can download the client mods it shares. Only SPT administrators can update the server's mods.
+
+To look for updates, the server connects to `api.github.com` for SPT and to `sp-mod.com` for mods, where it sends the identifier and version of each installed mod. Packages are downloaded only after an administrator chooses to update, from the addresses listed on the Forge, usually GitHub. The Forge publishes no checksums, so this needs the same trust as installing a mod by hand.
 
 ## Troubleshooting
 
-- Messages are in `BepInEx/LogOutput.log`. Look for `Arcane Sync`.
+- Messages are in `BepInEx/LogOutput.log`. Look for `ArcaneSync`.
 - If players cannot connect, check the server address in `SPT_Runtime/SPT_Data/configs/http.json` and the firewall port (6969 by default).
 - To reset the sync, delete `BepInEx/ArcaneSync`. Arcane Sync then forgets which mods it installed and no longer removes them automatically.
 

@@ -1,0 +1,320 @@
+@page "/arcanesync/mods"
+@using Microsoft.AspNetCore.Authorization
+@using Microsoft.AspNetCore.Components.Authorization
+@using Microsoft.AspNetCore.Components.Web
+@using MudBlazor
+@using SPTarkov.Server.Web.Services
+@attribute [Authorize(Policy = AdministratorPolicy)]
+@layout SPTarkov.Server.Web.Layout.BaseMudBlazorLayout
+@implements IDisposable
+@inject Updates Updates
+@inject AuthenticationStateProvider Authentication
+@inject IAuthorizationService Authorization
+@inject AuthService Users
+@inject IDialogService Dialogs
+
+<PageTitle>Arcane Sync</PageTitle>
+<MudContainer MaxWidth="MaxWidth.Medium" Class="py-6">
+    <MudText Typo="Typo.h4" HtmlTag="h1" GutterBottom="true">Arcane Sync</MudText>
+
+    <div class="d-flex flex-wrap gap-3 mb-4">
+        <MudButton Variant="Variant.Outlined" Disabled="Service.Busy" OnClick="CheckAsync">@T("Controlla di nuovo", "Check again")</MudButton>
+        @if (Offered.Count > 0)
+        {
+            <MudButton Variant="Variant.Outlined" Disabled="Service.Busy" OnClick="() => InstallAsync(Offered)">@T("Aggiorna tutte", "Update all")</MudButton>
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="Service.Busy || Selected.Count == 0" OnClick="() => InstallAsync(Selected)">
+                @T("Aggiorna selezionate", "Update selected") (@Selected.Count)
+            </MudButton>
+        }
+    </div>
+
+    <div aria-live="polite">
+        @if (Service.Busy && !_restarting)
+        {
+            <MudProgressLinear Indeterminate="true" Class="mb-2" aria-label="@T("Operazione in corso", "Working")" />
+            <MudText Class="mb-4">@(_sptDownload ? T("Scarico e controllo SPT, può richiedere alcuni minuti…", "Downloading and checking SPT, this can take a few minutes…") : Service.SyncPaused && !Service.RestartNeeded ? T("Installo gli aggiornamenti…", "Installing updates…") : T("Operazione in corso…", "Working…"))</MudText>
+        }
+        @if (_error is not null)
+        {
+            <MudAlert Severity="Severity.Error" Class="mb-3">@_error</MudAlert>
+        }
+        @if (Service.LastError is not null)
+        {
+            <MudAlert Severity="Severity.Warning" Class="mb-3">@T("Forge non è raggiungibile", "The Forge cannot be reached"): @Service.LastError</MudAlert>
+        }
+        @foreach (var outcome in _outcomes)
+        {
+            <MudAlert Severity="@(outcome.Ok ? Severity.Success : Severity.Error)" Class="mb-2">
+                <strong>@outcome.Name</strong>: @(outcome.Ok ? T("aggiornata", "updated") : T("non aggiornata, è rimasta com'era", "not updated, left as it was") + $" ({outcome.Message})")
+                @if (outcome.SavedBeside.Count > 0)
+                {
+                    <div>@T("Hai modificato questi file: sono rimasti i tuoi. Quelli nuovi sono accanto, con .nosync in fondo al nome.", "You edited these files, so yours were kept. The new ones are next to them, with .nosync at the end of the name.")</div>
+                    <ul class="ml-4" style="overflow-wrap:anywhere">@foreach (var file in outcome.SavedBeside) { <li>@file</li> }</ul>
+                }
+            </MudAlert>
+        }
+        @if (Service.RestartNeeded)
+        {
+            <MudAlert Severity="Severity.Info" Class="mb-3">
+                @T("Riavvia il server per completare. Fino ad allora i giocatori non ricevono mod.", "Restart the server to finish. Until then players do not receive mods.")
+                <div class="mt-2">
+                    <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="Service.Busy || _restarting" OnClick="AskRestartAsync">
+                        @(_restarting ? T("Riavvio in corso…", "Restarting…") : T("Riavvia il server", "Restart the server"))
+                    </MudButton>
+                </div>
+            </MudAlert>
+        }
+        else if (_outcomes.Any(outcome => outcome.Ok))
+        {
+            <MudAlert Severity="Severity.Info" Class="mb-3">
+                @T("Non serve riavviare il server: sono cambiate solo mod client. Si applicano al prossimo avvio del gioco.", "The server does not need a restart: only client mods changed. They apply the next time the game starts.")
+            </MudAlert>
+        }
+    </div>
+
+    <MudText Typo="Typo.h6" HtmlTag="h2" Class="mt-4 mb-2">SPT</MudText>
+    <MudPaper Class="px-3 py-2 mb-2" Outlined="true">
+        @if (Service.SptError is not null)
+        {
+            <MudAlert Severity="Severity.Error" Class="mb-2">@T("L'ultimo aggiornamento di SPT non è riuscito e i file di prima sono tornati al loro posto", "The last SPT update failed and the previous files were put back"): @Service.SptError</MudAlert>
+        }
+        <div class="d-flex flex-wrap align-center gap-3">
+            <MudText Class="flex-grow-1">
+                @if (Service.Spt?.Latest is not { } latest)
+                {
+                    @($"SPT {Service.SptVersion}")
+                }
+                else if (Service.NewSpt is null)
+                {
+                    @($"SPT {Service.SptVersion}: " + T("è la versione più recente", "this is the newest version"))
+                }
+                else
+                {
+                    @($"SPT {Service.SptVersion} → {latest.Version}" + (latest.Link is null ? "" : $" · {latest.Size / 1048576.0:0} MB"))
+                }
+            </MudText>
+            @if (Service.Spt?.Latest is { } release)
+            {
+                <MudButton Size="Size.Small" OnClick="() => _sptNotes = !_sptNotes" aria-expanded="@(_sptNotes ? "true" : "false")">@T("Note", "Notes")</MudButton>
+                @if (release.Link is not null)
+                {
+                    <MudButton Variant="@(Service.NewSpt is null ? Variant.Outlined : Variant.Filled)" Color="@(Service.NewSpt is null ? Color.Default : Color.Primary)" Disabled="Service.Busy || _restarting" OnClick="() => UpdateSptAsync(release)">
+                        @(Service.NewSpt is null ? T("Reinstalla", "Reinstall") : T("Aggiorna SPT", "Update SPT"))
+                    </MudButton>
+                }
+            }
+        </div>
+        @if (Service.Spt?.Latest is { } shown && _sptNotes)
+        {
+            <MudLink Href="@shown.Page.AbsoluteUri" Target="_blank" rel="noopener noreferrer">@T("Apri su GitHub", "Open on GitHub")</MudLink>
+            <div style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:20rem;overflow:auto" class="mt-2">@shown.Notes</div>
+        }
+        @if (Service.Spt?.NewSeries is { } series)
+        {
+            <MudText Typo="Typo.body2">@T($"È uscito anche SPT {series}, che richiede una nuova installazione:", $"SPT {series} is also available, but needs a new installation:") <MudLink Href="@($"https://github.com/SP-Tushonka/build/releases/tag/{Uri.EscapeDataString(series)}")" Target="_blank" rel="noopener noreferrer">GitHub</MudLink></MudText>
+        }
+    </MudPaper>
+
+    @if (Service.Report is { } report)
+    {
+        <MudText Typo="Typo.h6" HtmlTag="h2" Class="mt-4 mb-2">
+            @(Offered.Count == 0 ? T("Nessun aggiornamento disponibile", "No updates available") : T("Aggiornamenti", "Updates") + $" ({Offered.Count})")
+        </MudText>
+        @foreach (var update in Offered)
+        {
+            <MudPaper @key="update.Installed.Guid" Class="px-3 py-2 mb-2" Outlined="true">
+                <div class="d-flex flex-wrap align-center gap-3">
+                    <MudCheckBox T="bool" Value="@(!_skipped.Contains(update.Installed.Guid))" ValueChanged="on => Select(update, on)" Disabled="Service.Busy" Label="@update.Installed.Name" />
+                    <MudText Class="flex-grow-1">@update.CurrentVersion → @update.NewVersion@(update.Size is { } size ? $" · {FileSize(size)}" : "")</MudText>
+                    <MudButton Size="Size.Small" OnClick="() => ToggleNotesAsync(update)" aria-expanded="@(_notesFor == update ? "true" : "false")">@T("Note", "Notes")</MudButton>
+                </div>
+                @if (_notesFor == update)
+                {
+                    <MudLink Href="@($"https://sp-mod.com/mod/{update.ModId}/{Uri.EscapeDataString(update.Slug)}")" Target="_blank" rel="noopener noreferrer">@T("Apri su Forge", "Open on the Forge")</MudLink>
+                    @if (_notes is null)
+                    {
+                        <MudText>@T("Carico le note…", "Loading notes…")</MudText>
+                    }
+                    else
+                    {
+                        @* Written by mod authors: no scripts and no access to this page. *@
+                        <iframe title="@T("Note di", "Notes for") @update.Installed.Name" sandbox="allow-popups allow-popups-to-escape-sandbox" srcdoc="@(NotesHead + _notes)" style="width:100%;height:20rem;border:0;background:#fff" class="mt-2"></iframe>
+                    }
+                }
+            </MudPaper>
+        }
+
+        @if (report.Blocked.Count > 0)
+        {
+            <MudText Typo="Typo.h6" HtmlTag="h2" Class="mt-6">@T("Bloccate", "Blocked")</MudText>
+            <ul class="ml-4">@foreach (var mod in report.Blocked) { <li>@mod.Name: @Reason(mod)</li> }</ul>
+        }
+        @if (report.Unrecognized.Count > 0)
+        {
+            <MudText Typo="Typo.h6" HtmlTag="h2" Class="mt-6">@T("Non riconosciute da Forge", "Not recognised by the Forge")</MudText>
+            <MudText Typo="Typo.body2">@T("Controllale a mano: Forge non conosce la mod o la versione installata.", "Check these yourself: the Forge does not know the mod or the installed version.")</MudText>
+            <MudText>@string.Join(", ", report.Unrecognized.Order(StringComparer.OrdinalIgnoreCase))</MudText>
+        }
+    }
+</MudContainer>
+
+@code {
+    // SPT's AuthService.AdministratorPolicy, which is not public.
+    private const string AdministratorPolicy = "Administrator";
+    private const string NotesHead = "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src https:; style-src 'unsafe-inline'\"><base target=\"_blank\"><style>body{font-family:sans-serif;color:#222}img{max-width:100%}</style>";
+
+    private readonly HashSet<string> _skipped = new(StringComparer.OrdinalIgnoreCase);
+    private IReadOnlyList<InstallOutcome> _outcomes = [];
+    private string? _error;
+    private ModUpdate? _notesFor;
+    private string? _notes;
+    private bool _restarting;
+    private bool _sptNotes;
+    private bool _sptDownload;
+
+    private static string NoPermission => T("Non hai più il permesso: ricarica la pagina e accedi di nuovo.", "You no longer have permission: reload the page and sign in again.");
+
+    private UpdateService Service => Updates.Service;
+    private List<ModUpdate> Offered => Service.Report?.Updates ?? [];
+    private List<ModUpdate> Selected => Offered.Where(update => !_skipped.Contains(update.Installed.Guid)).ToList();
+
+    private static string T(string italian, string english) => ServerWindow.T(italian, english);
+
+    private static string FileSize(long bytes) => bytes < 1048576 ? $"{Math.Max(1, bytes / 1024)} KB" : $"{bytes / 1048576.0:0.0} MB";
+
+    private string SptSeries => Service.SptVersion[..Service.SptVersion.LastIndexOf('.')];
+
+    private string Reason(BlockedMod mod) => mod.Reason switch
+    {
+        ForgeClient.NotInstalled => T("la versione nuova richiede mod che non hai", "the new version needs mods you do not have") + $": {mod.Detail}",
+        "dependency_constraint_violation" or "chain_dependency_conflict" => T("un'altra mod installata richiede la versione attuale", "another installed mod needs the current version"),
+        "missing_dependency" => T("una mod richiesta non ha una versione per il tuo SPT", "a mod it needs has no version for your SPT"),
+        "no_version_for_spt" => T($"non aggiornata per SPT {SptSeries}", $"not updated for SPT {SptSeries}"),
+        _ => mod.Reason,
+    };
+
+    protected override void OnInitialized() => Service.Changed += Refresh;
+
+    public void Dispose() => Service.Changed -= Refresh;
+
+    private void Refresh() => _ = InvokeAsync(StateHasChanged);
+
+    private void Select(ModUpdate update, bool on)
+    {
+        if (on) _skipped.Remove(update.Installed.Guid);
+        else _skipped.Add(update.Installed.Guid);
+    }
+
+    private Task CheckAsync() => RunAsync(() => Service.CheckAsync(CancellationToken.None));
+
+    // Goes on if the page is closed: stopping halfway would help nobody.
+    private async Task InstallAsync(List<ModUpdate> updates)
+    {
+        await RunAsync(async () =>
+            _outcomes = await Service.InstallAsync(updates.Select(update => update.Installed.Guid).ToList(), CancellationToken.None));
+        StateHasChanged(); // Shows the results behind the question.
+        if (Service.RestartNeeded && _outcomes.Any(outcome => outcome.Ok)) await AskRestartAsync();
+    }
+
+    private async Task AskRestartAsync()
+    {
+        var yes = await Dialogs.ShowMessageBoxAsync(
+            T("Riavviare il server?", "Restart the server?"),
+            T("Gli aggiornamenti si applicano solo dopo il riavvio. I giocatori collegati verranno disconnessi: non farlo mentre qualcuno è in raid.", "The updates apply only after a restart. Connected players will be disconnected, so do not do this while someone is in a raid."),
+            yesText: T("Riavvia ora", "Restart now"), cancelText: T("Più tardi", "Later"));
+        if (yes == true) await RestartAsync();
+    }
+
+    private async Task UpdateSptAsync(SptRelease release)
+    {
+        var edited = Service.EditedSptConfigs();
+        var text = T($"Il server scarica SPT {release.Version} ({release.Size / 1048576.0:0} MB), poi si riavvia. I giocatori collegati verranno disconnessi: non farlo mentre qualcuno è in raid. Chiudi prima gioco e launcher su questo server.",
+                     $"The server downloads SPT {release.Version} ({release.Size / 1048576.0:0} MB), then restarts. Connected players will be disconnected, so do not do this while someone is in a raid. Close the game and the launcher on the server first.")
+            + "\n\n" + T("Profili, mod e http.json restano. Chi gioca da un altro PC deve aggiornare SPT da sé.", "Profiles, mods and http.json stay. Whoever plays on another PC has to update SPT there.");
+        if (edited.Count > 0)
+            text += "\n\n" + T("Configurazioni di SPT modificate, che tornano originali (le tue finiscono nel backup): ", "Edited SPT configs, which go back to the original (yours are kept in the backup): ") + string.Join(", ", edited.Select(Path.GetFileName));
+        var yes = await Dialogs.ShowMessageBoxAsync(
+            Service.NewSpt is null ? T("Reinstallare SPT?", "Reinstall SPT?") : T("Aggiornare SPT?", "Update SPT?"),
+            (MarkupString)System.Net.WebUtility.HtmlEncode(text).Replace("\n", "<br>"),
+            yesText: T("Scarica e riavvia", "Download and restart"), cancelText: T("Annulla", "Cancel"));
+        if (yes != true) return;
+
+        Package? package = null;
+        _sptDownload = true;
+        await RunAsync(async () => package = await Service.PrepareSptAsync(CancellationToken.None));
+        _sptDownload = false;
+        if (package is not null) await RestartAsync(package);
+    }
+
+    private async Task RestartAsync(Package? spt = null)
+    {
+        if (!await IsAdministratorAsync())
+        {
+            _error = NoPermission;
+            return;
+        }
+        _restarting = true;
+        try
+        {
+            await Updates.RestartAsync(spt);
+        }
+        catch (Exception ex)
+        {
+            _restarting = false;
+            _error = ex is PackageException ? ex.Message : T("Il server non è stato riavviato, perché i profili non si possono salvare", "The server was not restarted, because the profiles cannot be saved") + $": {ex.Message}";
+        }
+    }
+
+    private async Task RunAsync(Func<Task> action)
+    {
+        _outcomes = [];
+        _error = null;
+        _notesFor = null;
+        if (!await IsAdministratorAsync())
+        {
+            _error = NoPermission;
+            return;
+        }
+        try
+        {
+            await action();
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or ArgumentException)
+        {
+            _error = T("L'elenco è cambiato o c'è già un'operazione in corso. Riprova.", "The list has changed or another operation is running. Try again.");
+        }
+        catch (Exception ex) when (ex is PackageException or HttpRequestException or IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
+        {
+            _error = T("Operazione non riuscita, non è cambiato nulla", "It did not work, nothing was changed") + $": {ex.Message}";
+        }
+    }
+
+    // The tab may have been open since before the user lost their rights.
+    private async Task<bool> IsAdministratorAsync()
+    {
+        var user = (await Authentication.GetAuthenticationStateAsync()).User;
+        return Users.IsSessionCurrent(user) && (await Authorization.AuthorizeAsync(user, AdministratorPolicy)).Succeeded;
+    }
+
+    private async Task ToggleNotesAsync(ModUpdate update)
+    {
+        _notes = null;
+        _notesFor = _notesFor == update ? null : update;
+        if (_notesFor is null) return;
+        string notes;
+        try
+        {
+            if (!await IsAdministratorAsync())
+            {
+                _notesFor = null;
+                return;
+            }
+            notes = await Service.GetNotesAsync(update, CancellationToken.None);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or InvalidDataException)
+        {
+            notes = T("Le note non sono disponibili. Usa il link a Forge.", "The notes are not available. Use the link to the Forge.");
+        }
+        if (_notesFor == update) _notes = notes; // Another mod may have been opened meanwhile.
+    }
+}

@@ -1,4 +1,7 @@
+using System.ComponentModel;
 using System.Diagnostics;
+using System.Net;
+using System.Net.NetworkInformation;
 using System.Runtime.Versioning;
 using System.Text.RegularExpressions;
 using BepInEx;
@@ -9,7 +12,7 @@ using BepInEx.Preloader.Core.Patching;
 namespace ArcaneSync;
 
 /// <summary>Runs before BepInEx looks for plugins, so synced plugins load in this same start.</summary>
-[PatcherPluginInfo("com.narkoshd.arcanesync.patcher", "Arcane Sync", "1.0.0")]
+[PatcherPluginInfo("com.narkoshd.arcanesync", "NarkosHD-ArcaneSync", "1.1.0")]
 public sealed partial class Patcher : BasePatcher
 {
     [GeneratedRegex("""BackendUrl\\?['"]\s*:\s*\\?['"]([^'"\\]+)""", RegexOptions.IgnoreCase)]
@@ -36,7 +39,14 @@ public sealed partial class Patcher : BasePatcher
             }
 
             ISyncUi ui = IsHeadless() ? new HeadlessUi() : new WindowsUi();
-            using var syncer = new Syncer(Paths.GameRootPath, new Uri(match.Groups[1].Value), ui, message => Log.LogWarning(message));
+            var server = new Uri(match.Groups[1].Value);
+            using var syncer = new Syncer(Paths.GameRootPath, server, ui, message => Log.LogWarning(message));
+            if (ui is WindowsUi windows && ServerUpdates.IsManager(server, Paths.GameRootPath, OwnAddresses())
+                && syncer.GetUpdateCount() is > 0 and var count && windows.ConfirmOpenUpdates(count) && OpenUpdatesPage(server))
+            {
+                Process.GetCurrentProcess().Kill();
+            }
+
             var result = syncer.Run();
             Log.LogInfo($"Sync result: {result}");
 
@@ -53,6 +63,32 @@ public sealed partial class Patcher : BasePatcher
         catch (Exception ex)
         {
             Log.LogError($"Sync failed, mods unchanged: {ex}");
+        }
+    }
+
+    private static List<IPAddress> OwnAddresses()
+    {
+        try
+        {
+            return NetworkInterface.GetAllNetworkInterfaces().SelectMany(network => network.GetIPProperties().UnicastAddresses).Select(address => address.Address).ToList();
+        }
+        catch (NetworkInformationException)
+        {
+            return []; // Only the notice about updates is lost, the sync must still run.
+        }
+    }
+
+    private bool OpenUpdatesPage(Uri server)
+    {
+        try
+        {
+            Process.Start(new ProcessStartInfo(ServerUpdates.PageUrl(server).AbsoluteUri) { UseShellExecute = true });
+            return true;
+        }
+        catch (Win32Exception ex)
+        {
+            Log.LogError($"The browser could not be opened, go to {ServerUpdates.PageUrl(server)}: {ex.Message}");
+            return false;
         }
     }
 

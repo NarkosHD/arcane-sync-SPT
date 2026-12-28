@@ -32,6 +32,11 @@ public sealed partial class WindowsUi : ISyncUi
         return Show(text.ToString(), YesNo | Information) == YesAnswer;
     }
 
+    public bool ConfirmOpenUpdates(int count) => Show(T(
+        $"{(count == 1 ? "C'è 1 mod" : $"Ci sono {count} mod")} da aggiornare sul server.\n\nSì = chiudi il gioco e apri la pagina degli aggiornamenti\nNo = avvia il gioco",
+        $"{(count == 1 ? "1 mod" : $"{count} mods")} on the server can be updated.\n\nYes = close the game and open the updates page\nNo = start the game"),
+        YesNo | Information) == YesAnswer;
+
     public void TellRestart() => Show(T(
         "Mod aggiornate. Una di queste richiede un riavvio: il gioco ora si chiude, riavvialo dal launcher.",
         "Mods updated. One of them needs a restart: the game will now close, start it again from the launcher."), Information);

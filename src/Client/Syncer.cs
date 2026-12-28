@@ -75,12 +75,33 @@ public sealed class Syncer : IDisposable
 
     public void Dispose() => _http.Dispose();
 
+    /// <summary>How many of the server's mods can be updated; 0 if that cannot be found out.</summary>
+    public int GetUpdateCount()
+    {
+        try
+        {
+            _trustedCertificate = LoadState().Servers.GetValueOrDefault(_server.Authority);
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            var json = Wait(_http.GetByteArrayAsync("/arcanesync/updates", timeout.Token));
+            return Math.Max(0, JsonSerializer.Deserialize<UpdateCount>(json, JsonSerializerOptions.Web)?.Count ?? 0);
+        }
+        catch (Exception ex)
+        {
+            // An older server, or a problem that the sync reports by itself.
+            _log($"The server's mod updates are not known: {ex.Message}");
+            return 0;
+        }
+    }
+
+    private sealed record UpdateCount(int Count);
+
     /// <summary>Throws if the sync fails; the installed mods are then unchanged.</summary>
     public SyncResult Run()
     {
         CleanUp();
         var state = LoadState();
-        _trustedCertificate = state.Servers.GetValueOrDefault(_server.Authority);
+        // GetUpdateCount may already have seen the certificate, and its connection is reused.
+        _trustedCertificate = state.Servers.GetValueOrDefault(_server.Authority) ?? _trustedCertificate;
 
         Dictionary<string, FileEntry> remote;
         try

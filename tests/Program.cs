@@ -225,6 +225,48 @@ Test("loaded patcher DLL is replaced and asks for a restart", () =>
     Equal(SyncResult.UpToDate, t.Sync());
 });
 
+Test("who is told about updates", () =>
+{
+    using var t = new Setup();
+    var own = new[] { IPAddress.Parse("192.168.1.20"), IPAddress.Parse("fe80::1") };
+    bool Manager(string server) => ServerUpdates.IsManager(new Uri(server), t.Full(""), own);
+    foreach (var local in new[] { "https://127.0.0.1:6969", "https://localhost:6969", "https://192.168.1.20:6969", "https://[fe80::1]:6969" })
+        Check(Manager(local), local);
+    foreach (var remote in new[] { "https://10.0.0.5:6969", "https://spt.example.test:6969" })
+        Check(!Manager(remote), remote);
+    t.Write("BepInEx/ArcaneSync/admin", "");
+    Check(Manager("https://10.0.0.5:6969"), "admin file ignored");
+    Equal("https://10.0.0.5:6969/arcanesync/mods", ServerUpdates.PageUrl(new Uri("https://10.0.0.5:6969")).AbsoluteUri);
+});
+
+Test("update count never blocks the game", () =>
+{
+    using var t = new Setup { Updates = """{"count":3}""" };
+    Equal(3, t.UpdateCount());
+    foreach (var bad in new[] { null, "", "<html>", "{}", "null", """{"count":-1}""", """{"count":"x"}""" })
+    {
+        t.Updates = bad; // null: 404, like Arcane Sync 1.0.1.
+        Equal(0, t.UpdateCount());
+    }
+    t.Stop();
+    Equal(0, t.UpdateCount());
+});
+
+Test("asking for updates leaves the certificate question to the sync", () =>
+{
+    using var t = new Setup { Updates = """{"count":3}""" };
+    t.Served[Dll] = "v1";
+    Equal((3, SyncResult.Updated), t.UpdateCountThenSync()); // First contact: the certificate is remembered.
+    t.RestartWithNewCertificate();
+    Equal((0, SyncResult.Skipped), t.UpdateCountThenSync());
+    t.AcceptCertificate = true;
+    Equal((0, SyncResult.UpToDate), t.UpdateCountThenSync());
+    t.AcceptCertificate = false;
+    Equal((3, SyncResult.UpToDate), t.UpdateCountThenSync());
+});
+
+UpdateTests.Run(Test);
+
 Console.WriteLine(failures == 0 ? "All tests passed." : $"{failures} test(s) FAILED.");
 return failures == 0 ? 0 : 1;
 
@@ -242,20 +284,6 @@ void Test(string name, Action body)
     }
 }
 
-static void Check(bool condition, string message)
-{
-    if (!condition) throw new Exception("Check failed: " + message);
-}
-
-static void Equal<T>(T expected, T actual) => Check(Equals(expected, actual), $"expected {expected}, got {actual}");
-
-static void Throws<T>(Action action) where T : Exception
-{
-    try { action(); }
-    catch (T) { return; }
-    throw new Exception($"Expected {typeof(T).Name}");
-}
-
 /// <summary>A game folder plus an HTTPS server with a self-signed certificate, like SPT's.</summary>
 sealed class Setup : ISyncUi, IDisposable
 {
@@ -264,6 +292,7 @@ sealed class Setup : ISyncUi, IDisposable
     public readonly Dictionary<string, string> Tampered = new();
     public bool AcceptUpdate = true, AcceptCertificate, CancelDownload;
     public int Prompts;
+    public string? Updates;
     private WebApplication _app = null!;
     private int _port;
 
@@ -281,8 +310,23 @@ sealed class Setup : ISyncUi, IDisposable
 
     public SyncResult Sync()
     {
-        using var syncer = new Syncer(Path.Combine(Base, "game"), new Uri($"https://127.0.0.1:{_port}"), this, _ => { });
+        using var syncer = NewSyncer();
         return syncer.Run();
+    }
+
+    private Syncer NewSyncer() => new(Path.Combine(Base, "game"), new Uri($"https://127.0.0.1:{_port}"), this, _ => { });
+
+    public int UpdateCount()
+    {
+        using var syncer = NewSyncer();
+        return syncer.GetUpdateCount();
+    }
+
+    // The game asks both with the same object.
+    public (int, SyncResult) UpdateCountThenSync()
+    {
+        using var syncer = NewSyncer();
+        return (syncer.GetUpdateCount(), syncer.Run());
     }
 
     public void NoLeftovers()
@@ -312,6 +356,7 @@ sealed class Setup : ISyncUi, IDisposable
         _app = builder.Build();
         _app.MapGet("/arcanesync/manifest", () => new Manifest(Served.ToDictionary(file => file.Key, file => new FileEntry(Hash(file.Value), Encoding.UTF8.GetByteCount(file.Value)))));
         _app.MapGet("/arcanesync/file", (string path) => Results.Bytes(Encoding.UTF8.GetBytes(Tampered.GetValueOrDefault(path) ?? Served[path])));
+        _app.MapGet("/arcanesync/updates", () => Updates is null ? Results.NotFound() : Results.Text(Updates, "application/json"));
         _app.StartAsync().GetAwaiter().GetResult();
         _port = new Uri(_app.Urls.First()).Port;
     }

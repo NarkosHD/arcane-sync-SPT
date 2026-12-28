@@ -1,10 +1,16 @@
-<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk.Razor">
+  <PropertyGroup>
+    <StaticWebAssetsEnabled>false</StaticWebAssetsEnabled>
+  </PropertyGroup>
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <Compile Include="..\Shared\*.cs" />
     <Reference Include="$(SptDir)\SPT_Runtime\SPTarkov.Server.Core.dll" Private="false" />
+    <Reference Include="$(SptDir)\SPT_Runtime\SPTarkov.Server.Web.dll" Private="false" />
     <Reference Include="$(SptDir)\SPT_Runtime\SPTarkov.DI.dll" Private="false" />
     <Reference Include="$(SptDir)\SPT_Runtime\SPTarkov.Common.dll" Private="false" />
     <Reference Include="$(SptDir)\SPT_Runtime\SemanticVersioning.dll" Private="false" />
+    <Reference Include="$(SptDir)\SPT_Runtime\System.IO.Hashing.dll" Private="false" />
+    <Reference Include="$(SptDir)\SPT_Runtime\MudBlazor.dll" Private="false" />
   </ItemGroup>
 </Project>

@@ -5,6 +5,8 @@
   </PropertyGroup>
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
-    <Compile Include="..\src\Shared\*.cs;..\src\Client\Syncer.cs" />
+    <Compile Include="..\src\Shared\*.cs;..\src\Client\Syncer.cs;..\src\Client\ServerUpdates.cs;..\src\Server\Updates\*.cs" />
+    <Reference Include="$(SptDir)\SPT_Runtime\SemanticVersioning.dll" />
+    <Reference Include="$(SptDir)\SPT_Runtime\System.IO.Hashing.dll" />
   </ItemGroup>
 </Project>

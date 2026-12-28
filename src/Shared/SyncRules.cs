@@ -27,9 +27,13 @@ public static partial class SyncRules
 
     public static bool IsSyncable(string path) =>
         Roots.Any(root => path.StartsWith(root + "/", StringComparison.OrdinalIgnoreCase))
-        && path.Split('/').All(IsSafeSegment)
-        && !BaseFiles.Any(entry => IsAtOrUnder(path, entry))
+        && IsSafePath(path)
+        && !IsBaseFile(path)
         && !SkippedSuffixes.Any(suffix => path.EndsWith(suffix, StringComparison.OrdinalIgnoreCase));
+
+    public static bool IsSafePath(string path) => path.Split('/').All(IsSafeSegment);
+
+    public static bool IsBaseFile(string path) => BaseFiles.Any(entry => IsAtOrUnder(path, entry));
 
     private static bool IsSafeSegment(string segment) =>
         segment.Length > 0
