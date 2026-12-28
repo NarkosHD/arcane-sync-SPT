@@ -22,7 +22,9 @@ public interface ISyncUi
     void CloseProgress();
 }
 
-public sealed record FileState(string Hash, bool Owned);
+/// <param name="Owned">Installed by Arcane Sync.</param>
+/// <param name="SeenOn">Servers that had this file: when one of them drops it, the player's copy goes too.</param>
+public sealed record FileState(string Hash, bool Owned, string[]? SeenOn = null);
 
 public sealed class SyncState
 {
@@ -176,7 +178,10 @@ public sealed class Syncer : IDisposable
     private SyncPlan BuildPlan(
         Dictionary<string, FileEntry> remote, Dictionary<string, FileState> known, Dictionary<string, FileState> newKnown)
     {
-        if (remote.Count == 0 && known.Values.Any(file => file.Owned))
+        // Where the server runs from this same folder, a mod it excludes is missing from the list but must stay.
+        var isServer = File.Exists(FullPath("SPT_Runtime/user/mods/ArcaneSync/ArcaneSync.Server.dll"));
+        bool IsDropped(FileState file) => file.Owned || (!isServer && file.SeenOn?.Contains(_server.Authority) == true);
+        if (remote.Count == 0 && known.Values.Any(IsDropped))
             throw new InvalidDataException("The server lists no mods at all: nothing was removed.");
 
         var plan = new SyncPlan([], [], [], 0);
@@ -191,7 +196,7 @@ public sealed class Syncer : IDisposable
             else if (SameHash(localHash, entry.Hash) || (SameHash(before?.Hash, entry.Hash) && !IsDll(path)))
             {
                 // Identical, or edited here while the server's copy did not change: keep the local file.
-                newKnown[path] = new FileState(entry.Hash, before?.Owned ?? false);
+                newKnown[path] = new FileState(entry.Hash, before?.Owned ?? false, [.. (before?.SeenOn ?? []).Union([_server.Authority])]);
             }
             else
             {
@@ -201,7 +206,12 @@ public sealed class Syncer : IDisposable
 
         foreach (var (path, file) in known)
         {
-            if (remote.ContainsKey(path) || !file.Owned || SyncRules.CrossesLink(_root, path)) continue;
+            if (remote.ContainsKey(path) || SyncRules.CrossesLink(_root, path)) continue;
+            if (!IsDropped(file))
+            {
+                newKnown[path] = file; // Another server may still drop it.
+                continue;
+            }
             var localHash = Hash(FullPath(path));
             if (localHash is not null && (SameHash(localHash, file.Hash) || IsDll(path))) plan.Removed.Add(path);
         }

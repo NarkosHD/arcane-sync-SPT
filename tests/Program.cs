@@ -60,12 +60,51 @@ Test("install, no-op, update, remove", () =>
     t.NoLeftovers();
 });
 
-Test("files the player already had are not removed", () =>
+Test("mods the server drops are removed, also if the player had installed them", () =>
+{
+    using var t = new Setup();
+    const string personal = "BepInEx/plugins/Mine/Mine.dll";
+    t.Write(Dll, "v1");
+    t.Write(personal, "never on the server");
+    t.Served[Dll] = "v1";
+    t.Served["BepInEx/plugins/other.dll"] = "x";
+    t.Sync();
+    t.Served.Remove(Dll);
+    t.AcceptUpdate = false;
+    Equal(SyncResult.Skipped, t.Sync());
+    Equal("v1", t.Read(Dll));
+    t.AcceptUpdate = true;
+    Equal(SyncResult.Updated, t.Sync());
+    Check(!File.Exists(t.Full(Dll)), "dropped mod still there");
+    Equal("never on the server", t.Read(personal));
+});
+
+Test("another server does not remove mods it never had", () =>
 {
     using var t = new Setup();
     t.Write(Dll, "v1");
     t.Served[Dll] = "v1";
     t.Served["BepInEx/plugins/other.dll"] = "x";
+    t.Sync();
+    var state = t.Read("BepInEx/ArcaneSync/state.json");
+    var elsewhere = System.Text.RegularExpressions.Regex.Replace(state, @"""SeenOn"":\[""[^""]+""\]", @"""SeenOn"":[""10.0.0.5:6969""]");
+    Check(elsewhere != state, "server not recorded");
+    t.Write("BepInEx/ArcaneSync/state.json", elsewhere);
+    t.Served.Remove(Dll);
+    Equal(SyncResult.UpToDate, t.Sync());
+    Equal(SyncResult.UpToDate, t.Sync());
+    Equal("v1", t.Read(Dll));
+    Check(t.Read("BepInEx/ArcaneSync/state.json").Contains("10.0.0.5:6969"), "the other server was forgotten");
+});
+
+Test("the server's own folder does not lose the mods it excludes", () =>
+{
+    using var t = new Setup();
+    t.Write("SPT_Runtime/user/mods/ArcaneSync/ArcaneSync.Server.dll", "server");
+    t.Write(Dll, "v1");
+    t.Served[Dll] = "v1";
+    t.Served["BepInEx/plugins/other.dll"] = "x";
+    t.Write("BepInEx/plugins/other.dll", "x");
     t.Sync();
     t.Served.Remove(Dll);
     Equal(SyncResult.UpToDate, t.Sync());

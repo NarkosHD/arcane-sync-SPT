@@ -10,7 +10,7 @@ When a player starts the game, Arcane Sync compares their client mods with the s
 
 - Syncs `BepInEx/plugins` and `BepInEx/patchers`, downloading only the files that differ.
 - Checks every download (SHA-256) before installing. If a download or an install fails, the previous files stay in place.
-- Removes only mods that Arcane Sync installed. Players keep their own mods.
+- Removes mods that the server drops, also if the player had installed them by hand. Mods the server never had are not touched.
 - Keeps settings files that a player changed inside a mod's folder, until the server's copy changes.
 - Lets the server owner exclude mods from the sync.
 - Lets the server owner update SPT and the server's mods, on a page in the browser.
@@ -48,7 +48,7 @@ By default, players receive **all** the client mods in that folder. To leave som
 { "exclude": ["BepInEx/plugins/MyMod", "BepInEx/plugins/**/*.cfg"] }
 ```
 
-`*` matches inside one folder, and `**` also matches subfolders. If you exclude a mod that players already received through Arcane Sync, it is removed from their game.
+`*` matches inside one folder, and `**` also matches subfolders. If you exclude a mod that players already have from this server, it is removed from their game, but not from the server.
 
 ### Updating the server's mods
 
