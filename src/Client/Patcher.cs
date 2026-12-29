@@ -12,7 +12,7 @@ using BepInEx.Preloader.Core.Patching;
 namespace ArcaneSync;
 
 /// <summary>Runs before BepInEx looks for plugins, so synced plugins load in this same start.</summary>
-[PatcherPluginInfo("com.narkoshd.arcanesync", "NarkosHD-ArcaneSync", "1.1.1")]
+[PatcherPluginInfo("com.narkoshd.arcanesync", "NarkosHD-ArcaneSync", "1.1.2")]
 public sealed partial class Patcher : BasePatcher
 {
     [GeneratedRegex("""BackendUrl\\?['"]\s*:\s*\\?['"]([^'"\\]+)""", RegexOptions.IgnoreCase)]

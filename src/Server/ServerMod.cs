@@ -27,7 +27,7 @@ public record ModMetadata : IModMetadata, IModBlazorMetadata
     public string Name { get; init; } = "ArcaneSync";
     public string Author { get; init; } = "NarkosHD";
     public List<string>? Contributors { get; init; }
-    public Version Version { get; init; } = new("1.1.1");
+    public Version Version { get; init; } = new("1.1.2");
     public Range SptVersion { get; init; } = new("~5.0.0");
     public bool HasPrepatcher { get; init; }
     public List<string>? Incompatibilities { get; init; }
@@ -148,7 +148,8 @@ public class Updates : IOnLoad
         });
         _logger.Info("Arcane Sync: restarting the server.");
         _host.ShutdownTimeout = TimeSpan.FromSeconds(5); // Open pages and games would otherwise hold it for 30.
-        _lifetime.StopApplication();
+        // Not from the page's own context: a mod that waits for its async cleanup here, as APBS does, would lock up with it.
+        await Task.Run(_lifetime.StopApplication);
     }
 
     private static InstalledMod ToInstalledMod(SptMod mod)
