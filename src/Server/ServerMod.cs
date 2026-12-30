@@ -39,12 +39,16 @@ public record ModMetadata : IModMetadata, IModBlazorMetadata
     public string? HomePageDescription { get; init; } = "Update the server's mods from the Forge";
 }
 
-// Unknown or missing keys are errors: a typo must not publish files the admin meant to exclude.
+// Unknown keys and a missing "exclude" are errors: a typo must not publish files the admin meant to exclude.
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record Config
 {
     [JsonPropertyName("exclude")]
     public required string[] Exclude { get; init; }
+
+    // Optional: older configs do not have it.
+    [JsonPropertyName("keepExcluded")]
+    public bool KeepExcluded { get; init; }
 }
 
 public static class Folders
@@ -189,12 +193,13 @@ public class SyncHttpListener(ISptLogger<SyncHttpListener> logger, Updates updat
                 return;
             }
             // Read on every request, so config changes need no server restart.
-            var excludes = await ReadExcludesAsync(cancellationToken);
+            var config = await ReadConfigAsync(cancellationToken);
+            var excludes = config.Exclude.Select(SyncRules.ExcludePattern).ToArray();
             switch (context.Request.Path.Value)
             {
                 case "/arcanesync/manifest":
                     var installs = updates.Service.Installs;
-                    var manifest = await BuildManifestAsync(excludes, cancellationToken);
+                    var manifest = await BuildManifestAsync(excludes, config.KeepExcluded ? config.Exclude : null, cancellationToken);
                     // An install that ran meanwhile may have hidden files, which players would then lose.
                     if (updates.Service.SyncPaused || updates.Service.Installs != installs) context.Response.StatusCode = 503;
                     else await context.Response.WriteAsJsonAsync(manifest, JsonSerializerOptions.Web, cancellationToken);
@@ -220,17 +225,17 @@ public class SyncHttpListener(ISptLogger<SyncHttpListener> logger, Updates updat
         }
     }
 
-    private static async Task<Regex[]> ReadExcludesAsync(CancellationToken cancellationToken)
+    private static async Task<Config> ReadConfigAsync(CancellationToken cancellationToken)
     {
         var json = await File.ReadAllTextAsync(Path.Combine(Folders.Mod, "config.json"), cancellationToken);
         var config = JsonSerializer.Deserialize<Config>(json, ConfigOptions);
-        return (config?.Exclude ?? throw new JsonException("config.json: \"exclude\" must be a list")).Select(SyncRules.ExcludePattern).ToArray();
+        return config?.Exclude is null ? throw new JsonException("config.json: \"exclude\" must be a list") : config;
     }
 
     private static bool IsServed(string path, Regex[] excludes) =>
         SyncRules.IsSyncable(path) && !excludes.Any(exclude => exclude.IsMatch(path));
 
-    private static async Task<Manifest> BuildManifestAsync(Regex[] excludes, CancellationToken cancellationToken)
+    private static async Task<Manifest> BuildManifestAsync(Regex[] excludes, string[]? keep, CancellationToken cancellationToken)
     {
         // shortcut: hashes every file on each request, cache by size and date if mods reach several GB
         var files = new Dictionary<string, FileEntry>();
@@ -239,7 +244,7 @@ public class SyncHttpListener(ISptLogger<SyncHttpListener> logger, Updates updat
             await using var stream = OpenShared(path);
             files[path] = new FileEntry(Convert.ToHexString(await SHA256.HashDataAsync(stream, cancellationToken)), stream.Length);
         }
-        return new Manifest(files, ReadServerId());
+        return new Manifest(files, ReadServerId(), keep);
     }
 
     // Read every time: if the file is lost, a client in this folder must not mistake itself for a player.

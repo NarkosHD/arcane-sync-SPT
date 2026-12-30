@@ -1,5 +1,9 @@
 {
   // Files or folders that clients must not receive, relative to the game folder.
   // Example: "BepInEx/plugins/MyMod" or "BepInEx/plugins/**/*.cfg"
-  "exclude": []
+  "exclude": [],
+
+  // false: players who have an excluded mod lose it. true: they keep it.
+  // Before choosing true, let all players sync once with this version of Arcane Sync.
+  "keepExcluded": false
 }

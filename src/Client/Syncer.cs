@@ -1,6 +1,7 @@
 using System.Net.Security;
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace ArcaneSync;
 
@@ -50,6 +51,7 @@ public sealed class Syncer : IDisposable
     private string? _trustedCertificate;
     private string? _seenCertificate;
     private string? _serverId;
+    private Regex[] _keep = [];
 
     public Syncer(string gameRoot, Uri server, ISyncUi ui, Action<string> log)
     {
@@ -168,6 +170,7 @@ public sealed class Syncer : IDisposable
         var manifest = JsonSerializer.Deserialize<Manifest>(json, JsonSerializerOptions.Web);
         if (manifest?.Files is not { } files) throw new InvalidDataException("The server sent an invalid file list.");
         _serverId = manifest.ServerId;
+        _keep = (manifest.Keep ?? []).Select(SyncRules.ExcludePattern).ToArray();
 
         var result = new Dictionary<string, FileEntry>(StringComparer.OrdinalIgnoreCase);
         foreach (var (path, entry) in files)
@@ -205,7 +208,7 @@ public sealed class Syncer : IDisposable
 
         foreach (var (path, file) in known)
         {
-            if (remote.ContainsKey(path) || !file.Owned || SyncRules.CrossesLink(_root, path)) continue;
+            if (remote.ContainsKey(path) || !file.Owned || IsKept(path) || SyncRules.CrossesLink(_root, path)) continue;
             var localHash = Hash(FullPath(path));
             if (localHash is not null && (SameHash(localHash, file.Hash) || IsDll(path))) plan.Removed.Add(path);
         }
@@ -215,6 +218,9 @@ public sealed class Syncer : IDisposable
             throw new InvalidDataException("The server lists no mods at all: nothing was removed.");
         return plan with { DownloadSize = plan.Downloads.Sum(path => remote[path].Size) };
     }
+
+    /// <summary>Excluded on a server that lets players keep such files.</summary>
+    private bool IsKept(string path) => _keep.Any(pattern => pattern.IsMatch(path));
 
     /// <summary>
     /// Mods the server does not have, whoever installed them. Other files next to the server's mods stay:
@@ -227,7 +233,7 @@ public sealed class Syncer : IDisposable
 
         // Third segment: the mod's folder, or the file itself when it has none.
         static string Mod(string path) => string.Join('/', path.Split('/').Take(3));
-        var extra = SyncRules.EnumerateFiles(_root).Where(path => SyncRules.IsSyncable(path) && !remote.ContainsKey(path)).ToList();
+        var extra = SyncRules.EnumerateFiles(_root).Where(path => SyncRules.IsSyncable(path) && !remote.ContainsKey(path) && !IsKept(path)).ToList();
         var extraMods = extra.Where(IsDll).Select(Mod).ToHashSet(StringComparer.OrdinalIgnoreCase);
         extraMods.ExceptWith(remote.Keys.Select(Mod));
         return extra.Where(path => IsDll(path) || extraMods.Contains(Mod(path)));
