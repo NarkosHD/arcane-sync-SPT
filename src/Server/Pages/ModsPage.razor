@@ -72,6 +72,17 @@
         }
     </div>
 
+    <MudText Typo="Typo.h6" HtmlTag="h2" Class="mt-4 mb-2">@T("Mod dei giocatori", "Players' mods")</MudText>
+    <MudPaper Class="px-3 py-2 mb-2" Outlined="true">
+        <MudSwitch T="bool" Value="Settings.AllowExtraMods" ValueChanged="AllowExtraModsAsync" Color="Color.Primary" Label="@T("Permetti mod client che il server non ha", "Allow client mods that the server does not have")" />
+        <MudText Typo="Typo.body2">
+            @(Settings.AllowExtraMods
+                ? T("I giocatori tengono le mod client aggiunte da loro. Le mod che togli dal server vengono comunque rimosse a chi le ha ricevute da qui.", "Players keep the client mods they added. Mods you take off the server are still removed from players who got them from here.")
+                : T("Le mod client dei giocatori diventano identiche a quelle del server: quelle in più vengono rimosse, con una copia sul loro PC.", "Players' client mods become identical to the server's: extra ones are removed, with a copy kept on their PC."))
+            @T("Vale dal prossimo avvio del gioco, senza riavviare il server.", "Applies the next time they start the game, without a server restart.")
+        </MudText>
+    </MudPaper>
+
     <MudText Typo="Typo.h6" HtmlTag="h2" Class="mt-4 mb-2">SPT</MudText>
     <MudPaper Class="px-3 py-2 mb-2" Outlined="true">
         @if (Service.SptError is not null)
@@ -204,6 +215,12 @@
         if (on) _skipped.Remove(update.Installed.Guid);
         else _skipped.Add(update.Installed.Guid);
     }
+
+    private Task AllowExtraModsAsync(bool on) => RunAsync(() =>
+    {
+        Settings.AllowExtraMods = on;
+        return Task.CompletedTask;
+    });
 
     private Task CheckAsync() => RunAsync(() => Service.CheckAsync(CancellationToken.None));
 

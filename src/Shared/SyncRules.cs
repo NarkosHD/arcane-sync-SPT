@@ -5,7 +5,8 @@ namespace ArcaneSync;
 public sealed record FileEntry(string Hash, long Size);
 
 /// <param name="ServerId">Content of <see cref="SyncRules.ServerIdFile"/>, so a client can tell that it is the server's own folder.</param>
-public sealed record Manifest(Dictionary<string, FileEntry> Files, string? ServerId = null);
+/// <param name="AllowExtraMods">Players may keep client mods that the server does not have.</param>
+public sealed record Manifest(Dictionary<string, FileEntry> Files, string? ServerId = null, bool AllowExtraMods = false);
 
 /// <summary>Which files may be synced. The client applies it to everything the server sends.</summary>
 public static partial class SyncRules

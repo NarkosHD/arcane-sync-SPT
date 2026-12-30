@@ -27,7 +27,7 @@ public record ModMetadata : IModMetadata, IModBlazorMetadata
     public string Name { get; init; } = "ArcaneSync";
     public string Author { get; init; } = "NarkosHD";
     public List<string>? Contributors { get; init; }
-    public Version Version { get; init; } = new("1.1.2");
+    public Version Version { get; init; } = new("1.1.3");
     public Range SptVersion { get; init; } = new("~5.0.0");
     public bool HasPrepatcher { get; init; }
     public List<string>? Incompatibilities { get; init; }
@@ -53,6 +53,24 @@ public static class Folders
 
     // <game>/SPT_Runtime/user/mods/ArcaneSync
     public static readonly string GameRoot = Path.GetFullPath(Path.Combine(Mod, "..", "..", "..", ".."));
+}
+
+/// <summary>What the admin sets on the page. Not in config.json, which every new version of the mod replaces.</summary>
+public static class Settings
+{
+    private static readonly string ExtraModsFile = Path.Combine(Folders.GameRoot, "SPT_Runtime/user/ArcaneSync/allow-extra-mods");
+
+    /// <summary>Players may keep client mods that the server does not have. On while the file exists.</summary>
+    public static bool AllowExtraMods
+    {
+        get => File.Exists(ExtraModsFile);
+        set
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(ExtraModsFile)!);
+            if (value) File.WriteAllBytes(ExtraModsFile, []);
+            else File.Delete(ExtraModsFile);
+        }
+    }
 }
 
 /// <summary>Connects the update service to SPT and checks the Forge once the server is up.</summary>
@@ -239,7 +257,7 @@ public class SyncHttpListener(ISptLogger<SyncHttpListener> logger, Updates updat
             await using var stream = OpenShared(path);
             files[path] = new FileEntry(Convert.ToHexString(await SHA256.HashDataAsync(stream, cancellationToken)), stream.Length);
         }
-        return new Manifest(files, ReadServerId());
+        return new Manifest(files, ReadServerId(), Settings.AllowExtraMods);
     }
 
     // Read every time: if the file is lost, a client in this folder must not mistake itself for a player.

@@ -50,6 +50,7 @@ public sealed class Syncer : IDisposable
     private string? _trustedCertificate;
     private string? _seenCertificate;
     private string? _serverId;
+    private bool _allowExtraMods;
 
     public Syncer(string gameRoot, Uri server, ISyncUi ui, Action<string> log)
     {
@@ -168,6 +169,7 @@ public sealed class Syncer : IDisposable
         var manifest = JsonSerializer.Deserialize<Manifest>(json, JsonSerializerOptions.Web);
         if (manifest?.Files is not { } files) throw new InvalidDataException("The server sent an invalid file list.");
         _serverId = manifest.ServerId;
+        _allowExtraMods = manifest.AllowExtraMods;
 
         var result = new Dictionary<string, FileEntry>(StringComparer.OrdinalIgnoreCase);
         foreach (var (path, entry) in files)
@@ -209,7 +211,7 @@ public sealed class Syncer : IDisposable
             var localHash = Hash(FullPath(path));
             if (localHash is not null && (SameHash(localHash, file.Hash) || IsDll(path))) plan.Removed.Add(path);
         }
-        plan.Removed.AddRange(FindExtraMods(remote).Except(plan.Removed, StringComparer.OrdinalIgnoreCase));
+        if (!_allowExtraMods) plan.Removed.AddRange(FindExtraMods(remote).Except(plan.Removed, StringComparer.OrdinalIgnoreCase));
         plan.Removed.RemoveAll(path => path.Equals(OwnDll, StringComparison.OrdinalIgnoreCase)); // Or the player could never sync again.
         if (remote.Count == 0 && plan.Removed.Count > 0)
             throw new InvalidDataException("The server lists no mods at all: nothing was removed.");

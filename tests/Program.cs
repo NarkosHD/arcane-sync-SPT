@@ -86,6 +86,24 @@ Test("the player ends up with exactly the server's mods", () =>
     t.NoLeftovers();
 });
 
+Test("a server can let players keep their own mods", () =>
+{
+    using var t = new Setup { AllowExtraMods = true };
+    t.Served[Dll] = "v1";
+    t.Served["BepInEx/plugins/ModB/ModB.dll"] = "b";
+    var own = new[] { "BepInEx/plugins/Mine/Mine.dll", "BepInEx/plugins/Mine/mine.json", "BepInEx/plugins/ModA/extra.dll", "BepInEx/patchers/mine.dll" };
+    foreach (var path in own) t.Write(path, "personal");
+    Equal(SyncResult.Updated, t.Sync());
+    t.Served.Remove(Dll);
+    Equal(SyncResult.Updated, t.Sync());
+    Check(!File.Exists(t.Full(Dll)), "a mod the server dropped is still there");
+    foreach (var path in own) Equal("personal", t.Read(path));
+    Equal(SyncResult.UpToDate, t.Sync());
+    t.AllowExtraMods = false;
+    Equal(SyncResult.RestartRequired, t.Sync());
+    Check(!own.Any(path => File.Exists(t.Full(path))), "still there after the server stopped allowing them");
+});
+
 Test("failed install puts removed mods back", () =>
 {
     using var t = new Setup();
@@ -342,6 +360,7 @@ sealed class Setup : ISyncUi, IDisposable
     public bool AcceptUpdate = true, AcceptCertificate, CancelDownload;
     public int Prompts;
     public string? Updates, ServerId;
+    public bool AllowExtraMods;
     private WebApplication _app = null!;
     private int _port;
 
@@ -403,7 +422,7 @@ sealed class Setup : ISyncUi, IDisposable
         builder.Logging.ClearProviders();
         builder.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback, _port, listen => listen.UseHttps(certificate)));
         _app = builder.Build();
-        _app.MapGet("/arcanesync/manifest", () => new Manifest(Served.ToDictionary(file => file.Key, file => new FileEntry(Hash(file.Value), Encoding.UTF8.GetByteCount(file.Value))), ServerId));
+        _app.MapGet("/arcanesync/manifest", () => new Manifest(Served.ToDictionary(file => file.Key, file => new FileEntry(Hash(file.Value), Encoding.UTF8.GetByteCount(file.Value))), ServerId, AllowExtraMods));
         _app.MapGet("/arcanesync/file", (string path) => Results.Bytes(Encoding.UTF8.GetBytes(Tampered.GetValueOrDefault(path) ?? Served[path])));
         _app.MapGet("/arcanesync/updates", () => Updates is null ? Results.NotFound() : Results.Text(Updates, "application/json"));
         _app.StartAsync().GetAwaiter().GetResult();
