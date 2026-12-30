@@ -121,6 +121,33 @@ Test("the server's own folder does not lose the mods it excludes", () =>
     }
 });
 
+Test("excluded mods stay when the server says so", () =>
+{
+    const string mine = "BepInEx/plugins/Mine/Mine.dll", mineData = "BepInEx/plugins/Mine/data.json", patcher = "BepInEx/patchers/mine.dll", other = "BepInEx/plugins/Other/Other.dll";
+    foreach (var keep in new[] { null, new[] { "BepInEx/plugins/ModA", mine, "BepInEx/patchers/*.dll" } })
+    {
+        using var t = new Setup();
+        t.Served[Dll] = "v1";
+        t.Served["BepInEx/plugins/shared.dll"] = "x";
+        t.Sync();
+        t.Served.Remove(Dll); // Synced before, excluded now.
+        t.Keep = keep;
+        foreach (var path in new[] { mine, mineData, patcher, other }) t.Write(path, "personal");
+        Equal(keep is null ? SyncResult.RestartRequired : SyncResult.Updated, t.Sync());
+        foreach (var path in new[] { Dll, mine, mineData, patcher }) Equal(keep is not null, File.Exists(t.Full(path)));
+        Check(!File.Exists(t.Full(other)), "a mod that is not excluded stayed");
+        Equal(SyncResult.UpToDate, t.Sync());
+    }
+});
+
+Test("a server that excludes all its mods removes nothing", () =>
+{
+    using var t = new Setup { Keep = ["BepInEx/plugins/**"] };
+    t.Write(Dll, "mine");
+    Equal(SyncResult.UpToDate, t.Sync());
+    Equal("mine", t.Read(Dll));
+});
+
 Test("local edits kept until the server changes, DLLs repaired", () =>
 {
     using var t = new Setup();
@@ -342,6 +369,7 @@ sealed class Setup : ISyncUi, IDisposable
     public bool AcceptUpdate = true, AcceptCertificate, CancelDownload;
     public int Prompts;
     public string? Updates, ServerId;
+    public string[]? Keep;
     private WebApplication _app = null!;
     private int _port;
 
@@ -403,7 +431,7 @@ sealed class Setup : ISyncUi, IDisposable
         builder.Logging.ClearProviders();
         builder.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback, _port, listen => listen.UseHttps(certificate)));
         _app = builder.Build();
-        _app.MapGet("/arcanesync/manifest", () => new Manifest(Served.ToDictionary(file => file.Key, file => new FileEntry(Hash(file.Value), Encoding.UTF8.GetByteCount(file.Value))), ServerId));
+        _app.MapGet("/arcanesync/manifest", () => new Manifest(Served.ToDictionary(file => file.Key, file => new FileEntry(Hash(file.Value), Encoding.UTF8.GetByteCount(file.Value))), ServerId, Keep));
         _app.MapGet("/arcanesync/file", (string path) => Results.Bytes(Encoding.UTF8.GetBytes(Tampered.GetValueOrDefault(path) ?? Served[path])));
         _app.MapGet("/arcanesync/updates", () => Updates is null ? Results.NotFound() : Results.Text(Updates, "application/json"));
         _app.StartAsync().GetAwaiter().GetResult();

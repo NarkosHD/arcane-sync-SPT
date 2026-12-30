@@ -10,9 +10,9 @@ When a player starts the game, Arcane Sync compares their client mods with the s
 
 - Syncs `BepInEx/plugins` and `BepInEx/patchers`, downloading only the files that differ.
 - Checks every download (SHA-256) before installing. If a download or an install fails, the previous files stay in place.
-- Makes the client mods identical to the server's: mods the server does not have are removed, also if the player installed them by hand. A copy stays in `BepInEx/ArcaneSync/removed`.
+- Makes the client mods identical to the server's: mods the server does not have are removed, also if the player installed them by hand (unless the server owner [lets players keep them](#server-owner)). A copy stays in `BepInEx/ArcaneSync/removed`.
 - Keeps settings files that a player changed inside a mod's folder, until the server's copy changes.
-- Lets the server owner exclude mods from the sync.
+- Lets the server owner exclude mods from the sync, and choose whether players keep them.
 - Lets the server owner update SPT and the server's mods, on a page in the browser.
 - Starts the game normally if the server cannot be reached.
 - Updates without windows when it detects a Fika headless client.
@@ -48,7 +48,18 @@ By default, players receive **all** the client mods in that folder. To leave som
 { "exclude": ["BepInEx/plugins/MyMod", "BepInEx/plugins/**/*.cfg"] }
 ```
 
-`*` matches inside one folder, and `**` also matches subfolders. Players who have an excluded mod lose it too, because they only keep what the server sends. It stays in the server's own folder.
+`*` matches inside one folder, and `**` also matches subfolders. By default, players who have an excluded mod lose it too, because they only keep what the server sends. It stays in the server's own folder.
+
+To let players keep excluded mods, set `keepExcluded` to `true`:
+
+```json
+{ "exclude": ["BepInEx/plugins/MyMod"], "keepExcluded": true }
+```
+
+Arcane Sync then neither sends nor removes the files that match `exclude`. This also works for mods that only the players have. Mods that are neither on the server nor excluded are still removed.
+
+- Before turning it on, let all players sync once with a version of Arcane Sync that has this option. Older versions ignore it and still remove excluded mods, also during the sync that updates them.
+- The entries in `exclude` are then sent to the players, so anyone who can reach the server can read them.
 
 ### Updating the server's mods
 
@@ -90,7 +101,7 @@ This needs a Windows server. It does not install new mods.
 
 Start the game from the launcher as usual. Choose **Yes** to update, or **No** to skip until the next start.
 
-> **Yes** also removes the client mods that the server does not have, including the ones you added yourself. They are moved to `BepInEx/ArcaneSync/removed`. Settings that the server's mods saved on your PC stay.
+> **Yes** also removes the client mods that the server does not have, including the ones you added yourself, unless the server owner lets you keep them. They are moved to `BepInEx/ArcaneSync/removed`. Settings that the server's mods saved on your PC stay.
 
 ![Download progress](docs/images/progress.png)
 
